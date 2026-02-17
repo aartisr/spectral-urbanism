@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2">
+    <Document id="1">
+        <GroundOverlay id="3">
+            <name>Cheeger Bottleneck</name>
+            cheeger_bottleneck.tif
+            <LatLonBox>
+                <north>42.35</north>
+                <south>41.755</south>
+                <east>-70.26</east>
+                <west>-71.06</west>
+            </LatLonBox>
+        </GroundOverlay>
+    </Document>
+</kml>
