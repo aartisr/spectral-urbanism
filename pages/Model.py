@@ -34,12 +34,17 @@ if st.button("Run analysis", type="primary"):
         st.session_state['lst_path'],
         st.session_state['ndvi_path'],
         out_dir='.',
-        progress_callback=progress_callback
+        progress_callback=progress_callback,
+        connect8=connect8,
+        alpha=alpha,
+        beta=beta,
     )
     progress.progress(100, text="Analysis complete!")
     st.session_state['analysis_ready'] = True
     st.session_state['lambda2_baseline'] = res.lambda2_baseline
     st.session_state['lambda2_opt']      = res.lambda2_opt
+    st.session_state['phi_baseline']     = res.phi_baseline
+    st.session_state['phi_opt']          = res.phi_opt
     st.session_state['rel_base']         = res.reliab_baseline
     st.session_state['rel_opt']          = res.reliab_opt
     st.success("Analysis complete ✓ Figures generated: fig1.png – fig4.png")

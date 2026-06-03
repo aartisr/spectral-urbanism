@@ -2,6 +2,7 @@
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
 from docx import Document
+from docx.shared import Inches
 import zipfile
 from pathlib import Path
 
@@ -41,7 +42,7 @@ def generate_docx(docx_path, figures=None, summary_text=None):
 		for fig in figures:
 			doc.add_paragraph(f"Figure: {fig}")
 			try:
-				doc.add_picture(str(fig), width=docx.shared.Inches(5))
+				doc.add_picture(str(fig), width=Inches(5))
 			except Exception:
 				doc.add_paragraph(f"[Could not embed {fig}]")
 	doc.save(str(docx_path))

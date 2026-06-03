@@ -6,7 +6,13 @@ from .graph import normalized_laplacian
 
 def lambda2_and_fiedler(G: nx.Graph):
     L, nodes, deg = normalized_laplacian(G)
-    vals, vecs = eigsh(L, k=2, which='SM')
+    n = L.shape[0]
+    if n < 2:
+        return 0.0, np.zeros(n), nodes, deg
+    if n <= 3:
+        vals, vecs = np.linalg.eigh(L.toarray())
+    else:
+        vals, vecs = eigsh(L, k=2, which='SM')
     order = np.argsort(vals)
     vals, vecs = vals[order], vecs[:,order]
     return float(vals[1]), vecs[:,1], nodes, deg
@@ -35,5 +41,7 @@ def sweep_conductance(G: nx.Graph, fiedler: np.ndarray, nodes: list, deg: np.nda
         phi = cut/denom
         if best_phi is None or phi < best_phi:
             best_phi, best_t = phi, t
+    if best_t is None:
+        return 0.0, set()
     S = set(node_order[:best_t])
-    return best_phi, S
+    return float(best_phi), S

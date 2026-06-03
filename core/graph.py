@@ -17,7 +17,7 @@ def build_weighted_grid(lst01: np.ndarray, ndvi01: np.ndarray | None = None, con
         for c in range(w):
             if mask[r, c]:
                 G.add_node(idx(r,c), rc=(r,c))
-    gx, gy = np.gradient(np.nan_to_num(lst01, nan=0.0))
+    gx, gy = np.gradient(np.nan_to_num(lst01, nan=np.nanmean(lst01)))
     gradmag = np.hypot(gx, gy)
     dirs = [(1,0),(0,1)] + ([(1,1),(1,-1)] if connect8 else [])
     for r in range(h):
@@ -32,7 +32,9 @@ def build_weighted_grid(lst01: np.ndarray, ndvi01: np.ndarray | None = None, con
                     if ndvi01 is not None:
                         ndv = 0.5*(np.nan_to_num(ndvi01[r,c], nan=0.0) + np.nan_to_num(ndvi01[rr,cc], nan=0.0))
                         wgt *= (1.0 + beta*ndv)
-                    G.add_edge(idx(r,c), idx(rr,cc), w=float(wgt))
+                    wgt = max(float(wgt), 1e-9)
+                    length = float(np.hypot(dr, dc))
+                    G.add_edge(idx(r,c), idx(rr,cc), w=wgt, cost=length / wgt)
     deg = np.array([sum(d['w'] for _,_,d in G.edges(n, data=True)) for n in G.nodes()], dtype=float)
     return G, deg
 
@@ -45,7 +47,7 @@ def normalized_laplacian(G: nx.Graph):
     for u,v,d in G.edges(data=True):
         i,j = i_map[u], i_map[v]
         w = d.get('w',1.0)
-        rows += [i,j]; cols += [j,i]; data += [-w, -w]
+        rows += [i,j]; cols += [j,i]; data += [w, w]
         deg[i] += w; deg[j] += w
     A = coo_matrix((data,(rows,cols)), shape=(n,n)).tocsr()
     D = diags(deg)

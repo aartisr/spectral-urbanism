@@ -1,0 +1,28 @@
+{
+  "recommendations": [
+    {
+      "rank": 1,
+      "latitude": 42.35950416977054,
+      "longitude": -71.06730460843414,
+      "map_url": "https://www.google.com/maps/search/?api=1&query=42.359504,-71.067305",
+      "priority_class": "Medium",
+      "pixel_count": 1015,
+      "priority": 0.5921576619148254,
+      "heat_intensity": 0.7409929037094116,
+      "cooling_access": 0.6842504739761353,
+      "ndvi": 0.7887442111968994,
+      "nearest_cooling_sink": {
+        "latitude": 42.307036505243985,
+        "longitude": -71.09900654543506,
+        "pixel_distance": 37.01599897550815
+      },
+      "street_level_guidance": "Start with the street segments and public-realm edges around the priority coordinate, then extend shade/green infrastructure along the walking or street corridor toward the nearest inferred cooling sink.",
+      "actions": [
+        "Create or reinforce a continuous shaded/vegetated corridor through this bottleneck.",
+        "Prioritize interventions along streets, parcels, or open-space edges that connect this region to nearby high-NDVI cooling sinks.",
+        "Protect and connect existing vegetation; infill canopy gaps rather than treating the area as blank-slate planting.",
+        "Use cool pavement, shade structures, and high-albedo roofs on adjacent hardscape because local heat intensity is high."
+      ]
+    }
+  ]
+}

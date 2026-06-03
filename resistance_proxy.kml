@@ -2,13 +2,13 @@
 <kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2">
     <Document id="5">
         <GroundOverlay id="7">
-            <name>Resistance Proxy</name>
+            <name>Cooling Sink Resistance Proxy</name>
             resistance_proxy.tif
             <LatLonBox>
-                <north>42.35</north>
-                <south>41.755</south>
-                <east>-70.26</east>
-                <west>-71.06</west>
+                <north>42.49525367291603</north>
+                <south>42.22495060392446</south>
+                <east>-70.87707591703025</east>
+                <west>-71.24008512334295</west>
             </LatLonBox>
         </GroundOverlay>
     </Document>

@@ -37,10 +37,23 @@ for kml in ["cheeger_bottleneck.kml", "resistance_proxy.kml"]:
     else:
         st.info(f"{kml} will appear here after you run the analysis.")
 
+geojson = Path("cheeger_bottleneck.geojson")
+if geojson.exists():
+    st.download_button("Download cheeger_bottleneck.geojson", geojson.read_bytes(), file_name=geojson.name)
+else:
+    st.info("cheeger_bottleneck.geojson will appear here after you run the analysis.")
+
+zones_geojson = Path("low_cooling_access_zones.geojson")
+if zones_geojson.exists():
+    st.download_button("Download low_cooling_access_zones.geojson", zones_geojson.read_bytes(), file_name=zones_geojson.name)
+else:
+    st.info("low_cooling_access_zones.geojson will appear here after you run the analysis.")
+
 file_names = [
-    "Full_Spectral_Urbanism_Paper_with_Appendix.pdf",
-    "Full_Spectral_Urbanism_Paper_with_Appendix.docx",
-    "Full_Spectral_Urbanism_Paper_Package_with_Appendix.zip",
+    "Spectral_Urbanism_Analysis_Report.pdf",
+    "Spectral_Urbanism_Analysis_Report.docx",
+    "Spectral_Urbanism_Analysis_Package.zip",
+    "mitigation_recommendations.json",
 ]
 
 for name in file_names:

@@ -9,14 +9,17 @@ An interactive, user-friendly demo for the **Spectral Urbanism** framework. This
 - Resistance and reliability proxy calculations
 - Percolation scan analysis
 - Rendering publication-quality figures
+- Vector Cheeger bottleneck and low-cooling-access overlays for street-scale interpretation
+- OpenStreetMap address lookup for site-specific heat mitigation guidance
 
 ---
 
 ## 🚀 Quick Start
 
 ```bash
-# Create and activate a virtual environment
-python -m venv .venv && source .venv/bin/activate  # On Windows: .venv\Scripts\activate
+# Create and activate a virtual environment.
+# Python 3.11 is recommended for the pinned scientific stack.
+/opt/homebrew/bin/python3.11 -m venv .venv && source .venv/bin/activate
 
 # Install dependencies
 pip install -r requirements.txt
@@ -25,8 +28,22 @@ pip install -r requirements.txt
 uvicorn api.main:app --reload --port 8000
 
 # Launch the Streamlit UI
-streamlit run app/Home.py
+python -m streamlit run Home.py
 ```
+
+---
+
+## Reading the Results
+
+The Results page contains three map signals:
+
+- **Cheeger Bottleneck Priority**: a vector corridor showing the cut where the cooling network is structurally weakest. Orange/yellow features are the highest-priority bottleneck cells; red is medium-high; purple is lower priority within the bottleneck. The rectangular/boxy appearance comes from raster grid cells converted to vector polygons.
+- **Resistance Proxy**: a continuous raster surface showing modeled access to cooling sinks. Brighter values mean cooling is easier to reach; darker values mean cooling access is weaker.
+- **Low Cooling Access Zones**: vector polygons extracted from the darkest resistance areas. These are stable, clickable planning zones for street-level review.
+
+For mitigation, prioritize places where **Cheeger priority is high** and **cooling access is low**. These locations are candidates for continuous street-tree canopy, shade structures, planted corridors, cool pavement, pocket parks, and links to nearby parks, waterfront edges, or canopy-rich streets.
+
+Detailed interpretation is in [docs/results_interpretation.md](docs/results_interpretation.md).
 
 ---
 

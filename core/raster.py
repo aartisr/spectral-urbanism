@@ -1,7 +1,5 @@
 
 import numpy as np
-import rasterio as rio
-from rasterio.enums import Resampling
 from dataclasses import dataclass
 
 @dataclass
@@ -12,6 +10,9 @@ class RasterData:
     crs: any
 
 def load_raster(path: str, max_size: int = 800) -> RasterData:
+    import rasterio as rio
+    from rasterio.enums import Resampling
+
     with rio.open(path) as ds:
         nodata = ds.nodata
         scale = max(ds.width, ds.height) / max_size if max(ds.width, ds.height) > max_size else 1.0

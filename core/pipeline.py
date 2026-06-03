@@ -1,622 +1,664 @@
-class OverlayExporter:
-    @staticmethod
-    def reproject_array(arr, src_transform, src_crs, dst_crs, city_geom=None):
-        import numpy as np
-        import rasterio
-        import rasterio.mask
-        from affine import Affine
-        from rasterio.transform import from_bounds
-        # Always reproject to EPSG:4326 and align to city boundary if provided
-        if city_geom is not None:
-            minx, miny, maxx, maxy = city_geom.bounds
-            height, width = arr.shape
-            dst_transform = from_bounds(minx, miny, maxx, maxy, width, height)
-        else:
-            dst_transform, width, height = rasterio.warp.calculate_default_transform(
-                src_crs, dst_crs, arr.shape[1], arr.shape[0], *rasterio.transform.array_bounds(arr.shape[0], arr.shape[1], src_transform)
-            )
-        arr_reproj = np.empty(arr.shape, dtype=arr.dtype)
-        rasterio.warp.reproject(
-            source=arr,
-            destination=arr_reproj,
-            src_transform=src_transform,
-            src_crs=src_crs,
-            dst_transform=dst_transform,
-            dst_crs=dst_crs,
-            resampling=rasterio.warp.Resampling.nearest
-        )
-        return arr_reproj, dst_transform
+from pathlib import Path
+import time
 
-    @staticmethod
-    def mask_to_boundary(arr, tform, crs, geom):
-        import rasterio
-        from rasterio.io import MemoryFile
-        import shapely
-        if hasattr(geom, 'geoms'):
-            merged_geom = shapely.ops.unary_union(geom.geoms)
-        else:
-            merged_geom = geom
-        with MemoryFile() as memfile:
-            with memfile.open(
-                driver='GTiff',
-                height=arr.shape[0], width=arr.shape[1],
-                count=1, dtype=arr.dtype,
-                crs=crs, transform=tform
-            ) as src:
-                src.write(arr, 1)
-                masked, masked_transform = rasterio.mask.mask(src, [merged_geom], crop=False, filled=True, invert=False)
-                return masked[0]
+import networkx as nx
+import numpy as np
 
-    @staticmethod
-    def export_overlay(arr, tform, crs, out_path, dtype, nodata=0, progress_callback=None):
-        import rasterio
-        import numpy as np
-        # Prepare profile for raster export
-        profile = {
-            'driver': 'GTiff',
-            'height': arr.shape[0],
-            'width': arr.shape[1],
-            'count': 1,
-            'dtype': dtype,
-            'crs': crs,
-            'transform': tform,
-            'nodata': nodata,
-            'compress': 'lzw',
-            'tiled': True
-        }
-        arr = np.clip(arr, 0, 100)
-        with rasterio.open(out_path, 'w', **profile) as dst:
-            dst.write(arr.astype(np.float32), 1)
-        if progress_callback:
-            progress_callback("Overlay exported (crisp)", 0.95)
+from .graph import build_weighted_grid
+from .percolation import percolation_scan
+from .raster import load_raster, normalize, valid_mask
+from .reliability import reliability_to_sinks
+from .spectra import lambda2_and_fiedler, sweep_conductance
 
-class QAHelper:
-    @staticmethod
-    def check_overlay_alignment(overlay_path, city_boundary_path):
-        import subprocess, os
-        print(f"[QA] Checking overlay alignment for {overlay_path}...")
-        subprocess.run([
-            "python3", "check_overlay_alignment.py", str(overlay_path), city_boundary_path
-        ], cwd=os.path.dirname(__file__) or ".")
-
-class ReportGenerator:
-    @staticmethod
-    def generate(figures, summary, out_dir):
-        from core import report
-        pdf_path = out_dir/'Full_Spectral_Urbanism_Paper_with_Appendix.pdf'
-        docx_path = out_dir/'Full_Spectral_Urbanism_Paper_with_Appendix.docx'
-        zip_path = out_dir/'Full_Spectral_Urbanism_Paper_Package_with_Appendix.zip'
-        try:
-            report.generate_pdf(pdf_path, figures=figures, summary_text=summary)
-        except Exception as e:
-            print(f"[WARN] PDF generation failed: {e}")
-        try:
-            report.generate_docx(docx_path, figures=figures, summary_text=summary)
-        except Exception as e:
-            print(f"[WARN] DOCX generation failed: {e}")
-        try:
-            report.generate_zip(zip_path, [pdf_path, docx_path] + [str(f) for f in figures])
-        except Exception as e:
-            print(f"[WARN] ZIP generation failed: {e}")
 
 class Results:
     """Container for pipeline results."""
+
     def __init__(self):
         self.lambda2_baseline = None
         self.lambda2_opt = None
+        self.phi_baseline = None
+        self.phi_opt = None
         self.reliab_baseline = None
         self.reliab_opt = None
+        self.percolation_p = []
+        self.percolation_baseline = []
+        self.percolation_opt = []
         self.figures = []
+        self.recommendations = []
         self.summary = ""
         self.outputs = {}
 
-class RasterLoader:
-    @staticmethod
-    def load(lst_path, ndvi_path=None):
-        import rasterio
-        with rasterio.open(lst_path) as src:
-            lst = src.read(1)
-            transform = src.transform
-            crs = src.crs
-        ndvi = None
-        if ndvi_path is not None:
-            with rasterio.open(ndvi_path) as src:
-                ndvi = src.read(1)
-        return lst, ndvi, transform, crs
 
-class RasterPreprocessor:
-    @staticmethod
-    def preprocess(lst, ndvi, normalize_fn, valid_mask_fn):
-        lst01 = normalize_fn(lst)
-        nd01 = normalize_fn(ndvi) if ndvi is not None else None
-        if nd01 is not None and nd01.shape != lst01.shape:
-            min_rows = min(lst01.shape[0], nd01.shape[0])
-            min_cols = min(lst01.shape[1], nd01.shape[1])
-            lst01 = lst01[:min_rows, :min_cols]
-            nd01 = nd01[:min_rows, :min_cols]
-        mask = valid_mask_fn(lst01) & (nd01==nd01 if nd01 is not None else True)
-        lst01 = np.where(mask, lst01, np.nan)
-        if nd01 is not None:
-            nd01 = np.where(mask, nd01, np.nan)
-        return lst01, nd01
-
-class GraphOps:
-    @staticmethod
-    def build(lst01, nd01, build_weighted_grid_fn, **kwargs):
-        return build_weighted_grid_fn(lst01, nd01, **kwargs)
-
-    @staticmethod
-    def spectral_analysis(G, deg):
-        return lambda2_and_fiedler(G)
-
-    @staticmethod
-    def cheeger_cut(G, fied, nodes, deg):
-        return sweep_conductance(G, fied, nodes, deg)
-
-    @staticmethod
-    def find_sinks(nd01, lst01):
-        if nd01 is not None:
-            q = np.nanpercentile(nd01, 95)
-            sinks_rc = [(r,c) for r in range(nd01.shape[0]) for c in range(nd01.shape[1]) if np.isfinite(nd01[r,c]) and nd01[r,c] >= q]
-        else:
-            q = np.nanpercentile(lst01, 5)
-            sinks_rc = [(r,c) for r in range(lst01.shape[0]) for c in range(lst01.shape[1]) if np.isfinite(lst01[r,c]) and lst01[r,c] <= q]
-        return sinks_rc
-
-
-def load_raster_data(lst_path, ndvi_path=None):
-    import rasterio
-    with rasterio.open(lst_path) as src:
-        lst = src.read(1)
-        transform = src.transform
-        crs = src.crs
+def _load_inputs(lst_path, ndvi_path=None, max_size=220):
+    lst_data = load_raster(lst_path, max_size=max_size)
     ndvi = None
-    if ndvi_path is not None:
-        with rasterio.open(ndvi_path) as src:
-            ndvi = src.read(1)
-    return lst, ndvi, transform, crs
+    if ndvi_path:
+        ndvi_data = load_raster(ndvi_path, max_size=max_size)
+        ndvi = ndvi_data.array
+    return lst_data.array, ndvi, lst_data.transform, lst_data.crs
 
-def preprocess_rasters(lst, ndvi, normalize_fn, valid_mask_fn):
-    lst01 = normalize_fn(lst)
-    nd01 = normalize_fn(ndvi) if ndvi is not None else None
+
+def _preprocess(lst, ndvi):
+    lst01 = normalize(lst)
+    nd01 = normalize(ndvi) if ndvi is not None else None
     if nd01 is not None and nd01.shape != lst01.shape:
-        min_rows = min(lst01.shape[0], nd01.shape[0])
-        min_cols = min(lst01.shape[1], nd01.shape[1])
-        lst01 = lst01[:min_rows, :min_cols]
-        nd01 = nd01[:min_rows, :min_cols]
-    mask = valid_mask_fn(lst01) & (nd01==nd01 if nd01 is not None else True)
+        rows = min(lst01.shape[0], nd01.shape[0])
+        cols = min(lst01.shape[1], nd01.shape[1])
+        lst01 = lst01[:rows, :cols]
+        nd01 = nd01[:rows, :cols]
+    mask = valid_mask(lst01) if nd01 is None else valid_mask(lst01, nd01)
     lst01 = np.where(mask, lst01, np.nan)
     if nd01 is not None:
         nd01 = np.where(mask, nd01, np.nan)
     return lst01, nd01
 
-def build_graph(lst01, nd01, build_weighted_grid_fn, **kwargs):
-    return build_weighted_grid_fn(lst01, nd01, **kwargs)
 
-def spectral_analysis(G, deg):
-    return lambda2_and_fiedler(G)
-
-def cheeger_cut(G, fied, nodes, deg):
-    return sweep_conductance(G, fied, nodes, deg)
-
-def find_sinks(nd01, lst01):
+def _sink_nodes(G, nd01, lst01):
+    rc_to_node = {G.nodes[n]["rc"]: n for n in G.nodes()}
     if nd01 is not None:
-        q = np.nanpercentile(nd01, 95)
-        sinks_rc = [(r,c) for r in range(nd01.shape[0]) for c in range(nd01.shape[1]) if np.isfinite(nd01[r,c]) and nd01[r,c] >= q]
+        threshold = np.nanpercentile(nd01, 95)
+        sinks_rc = np.argwhere(np.isfinite(nd01) & (nd01 >= threshold))
     else:
-        q = np.nanpercentile(lst01, 5)
-        sinks_rc = [(r,c) for r in range(lst01.shape[0]) for c in range(lst01.shape[1]) if np.isfinite(lst01[r,c]) and lst01[r,c] <= q]
-    return sinks_rc
-
-from pathlib import Path
-import time
-import numpy as np
-import networkx as nx
-import matplotlib.pyplot as plt
-from .raster import load_raster, normalize, valid_mask
-from .graph import build_weighted_grid
-from core.spectra import lambda2_and_fiedler, sweep_conductance
-from core.percolation import percolation_scan
-from core.reliability import reliability_to_sinks
-
-def run_pipeline(lst_path, ndvi_path=None, out_dir='data/outputs', progress_callback=None):
-    t0 = time.time()
-    # Always write overlays to project root for Results.py compatibility
-    out = Path('.')
-
-    # Dependency defaults
-    from .raster import normalize as _normalize, valid_mask as _valid_mask
-    from .graph import build_weighted_grid as _build_weighted_grid
-    if 'normalize_fn' not in locals():
-        normalize_fn = _normalize
-    if 'valid_mask_fn' not in locals():
-        valid_mask_fn = _valid_mask
-    if 'build_weighted_grid_fn' not in locals():
-        build_weighted_grid_fn = _build_weighted_grid
-
-    if progress_callback:
-        progress_callback(5, "Loading raster data...")
-    lst, ndvi, transform, crs = RasterLoader.load(lst_path, ndvi_path)
-    if progress_callback:
-        progress_callback(10, "Preprocessing rasters...")
-    lst01, nd01 = RasterPreprocessor.preprocess(lst, ndvi, normalize_fn, valid_mask_fn)
-    if progress_callback:
-        progress_callback(20, "Building graph...")
-    G, deg = GraphOps.build(lst01, nd01, build_weighted_grid_fn, connect8=True, alpha=3.0, beta=0.6)
-    if progress_callback:
-        progress_callback(35, "Spectral analysis...")
-    lam2, fied, nodes, deg = GraphOps.spectral_analysis(G, deg)
-    if progress_callback:
-        progress_callback(45, "Cheeger cut and conductance...")
-    phi, S = GraphOps.cheeger_cut(G, fied, nodes, deg)
-    sel = np.zeros_like(lst01, dtype=bool)
-    for u in S:
-        r, c = G.nodes[u]['rc']
-        sel[r, c] = True
-    if progress_callback:
-        progress_callback(55, "Finding sinks...")
-    sinks_rc = GraphOps.find_sinks(nd01, lst01)
-    if progress_callback:
-        progress_callback(65, "Exporting overlays...")
-    # --- Export overlays to project root, reprojected and masked, with nodata=0 ---
-    dst_crs = 'EPSG:4326'
-    city_boundary_path = "data/boston_boundary_precise.geojson"
-    import geopandas as gpd
-    import os
-    city_geom = None
-    if os.path.exists(city_boundary_path):
-        try:
-            city_gdf = gpd.read_file(city_boundary_path)
-            city_gdf = city_gdf.to_crs(dst_crs)
-            city_geom = city_gdf.unary_union
-        except Exception:
-            city_geom = None
-    # Cheeger overlay
-    arr, tform = sel.astype('uint8'), transform
-    arr_reproj, tform_reproj = OverlayExporter.reproject_array(arr, tform, crs, dst_crs, city_geom)
-    if city_geom is not None:
-        arr_reproj = OverlayExporter.mask_to_boundary(arr_reproj, tform_reproj, dst_crs, city_geom)
-    OverlayExporter.export_overlay(arr_reproj, tform_reproj, dst_crs, 'cheeger_bottleneck.tif', 'uint8', nodata=0)
-    if progress_callback:
-        progress_callback(70, "Exported Cheeger overlay.")
-    # Resistance overlay
-    # Compute resistance proxy (d01) as in original pipeline
-    # Dijkstra distance from super_sink to all nodes
-    rc_to_node = {G.nodes[n]['rc']: n for n in G.nodes()}
-    sinks = {rc_to_node[rc] for rc in sinks_rc if rc in rc_to_node}
-    H = G.copy(); super_sink = -1
-    for s in sinks:
-        H.add_edge(super_sink, s, cost=0.0, w=1.0)
-    import networkx as nx
-    dist = nx.single_source_dijkstra_path_length(H, super_sink, weight='cost')
-    dist_map = np.full_like(lst01, np.nan, dtype='float32')
-    for n, d in dist.items():
-        if n == super_sink: continue
-        r, c = G.nodes[n]['rc']; dist_map[r, c] = d
-    d01 = normalize(-dist_map)
-    arr, tform = d01.astype('float32'), transform
-    arr_reproj, tform_reproj = OverlayExporter.reproject_array(arr, tform, crs, dst_crs, city_geom)
-    if city_geom is not None:
-        arr_reproj = OverlayExporter.mask_to_boundary(arr_reproj, tform_reproj, dst_crs, city_geom)
-    OverlayExporter.export_overlay(arr_reproj, tform_reproj, dst_crs, 'resistance_proxy.tif', 'float32', nodata=0)
-    if progress_callback:
-        progress_callback(75, "Exported Resistance overlay.")
-    # ...rest of pipeline logic...
-    if progress_callback:
-        progress_callback(80, "Running QA checks...")
-    # (Insert QAHelper/check_overlay_alignment if used)
-    if progress_callback:
-        progress_callback(90, "Generating report...")
-    # (Insert ReportGenerator.generate if used)
-    if progress_callback:
-        progress_callback(100, "Pipeline complete!")
-    res = Results()
-    res.lambda2_baseline = lam2
-    # ...populate other fields as needed...
-    return res
-    G_opt = G.copy()
-    if nd01 is not None:
-        thr = np.nanpercentile(nd01, 90)
-        green = set([rc_to_node[(r,c)] for r in range(nd01.shape[0]) for c in range(nd01.shape[1]) if np.isfinite(nd01[r,c]) and nd01[r,c]>=thr and (r,c) in rc_to_node])
-        for u,v,d in G_opt.edges(data=True):
-            if u in green or v in green:
-                d['w'] *= 1.5
-    print(f"[TIMER] Percolation baseline/opt: {time.time()-t8:.2f} s")
-    t9 = time.time()
-    if progress_callback: progress_callback(65, "Spectral gap optimized...")
-    lam2_opt, *_ = lambda2_and_fiedler(G_opt)
-    if progress_callback: progress_callback(70, "Percolation optimized...")
-    frac_opt = percolation_scan(G_opt, p_vals)
-    print(f"[TIMER] Percolation opt: {time.time()-t9:.2f} s")
-    t10 = time.time()
-    if progress_callback: progress_callback(80, "Reliability baseline...")
-    rel_base = reliability_to_sinks(G, sinks, p_keep=0.7, trials=30)
-    print(f"[TIMER] Reliability baseline: {time.time()-t10:.2f} s")
-    t11 = time.time()
-    if progress_callback: progress_callback(90, "Reliability optimized...")
-    rel_opt  = reliability_to_sinks(G_opt, sinks, p_keep=0.7, trials=30)
-    print(f"[TIMER] Reliability optimized: {time.time()-t11:.2f} s")
-    t12 = time.time()
-    if progress_callback: progress_callback(95, "Saving figures...")
-    plt.figure(figsize=(8,5)); plt.title('Percolation Phase Diagram (Boston)')
-    plt.plot(p_vals, frac_base, '-o', label='Baseline')
-    plt.plot(p_vals, frac_opt, '-s', label='Optimized')
-    plt.axhline(0.5, color='gray', ls='--', lw=1)
-    plt.xlabel('Bond probability p'); plt.ylabel('Giant component fraction')
-    plt.legend(); plt.tight_layout(); plt.savefig(out/'fig2.png', dpi=160); plt.close()
-    plt.figure(figsize=(8,5)); plt.title('Pareto: λ₂ vs. Reliability (Boston)')
-    plt.scatter([lam2],[rel_base], c='tab:blue', label='Baseline')
-    plt.scatter([lam2_opt],[rel_opt], c='tab:orange', label='Optimized')
-    plt.xlabel('Spectral gap λ₂ (normalized Laplacian)'); plt.ylabel('Connectivity reliability (proxy)')
-    plt.legend(); plt.tight_layout(); plt.savefig(out/'fig1.png', dpi=160); plt.close()
-
-    # --- Save Cooling Potential Zones as fig3.png ---
-    if 'd01' in locals() and d01 is not None:
-        plt.figure(figsize=(8,6))
-        plt.title('Cooling Potential Zones (Lower = Easier Cooling)')
-        im = plt.imshow(d01, cmap='YlGnBu', vmin=0, vmax=1)
-        plt.colorbar(im, label='Cooling Potential (normalized)')
-        plt.axis('off')
-        plt.tight_layout()
-        plt.savefig(out/'fig3.png', dpi=160)
-        plt.close()
-    else:
-        print('[WARN] d01 (cooling potential) not found; fig3.png not generated.')
-    print(f"[TIMER] Save figures: {time.time()-t12:.2f} s")
-    print(f"[TIMER] Total pipeline: {time.time()-t0:.2f} s")
-    if progress_callback: progress_callback(100, "Complete!")
-    res = Results(); res.lambda2_baseline, res.lambda2_opt = lam2, lam2_opt
-    res.reliab_baseline, res.reliab_opt = rel_base, rel_opt
+        threshold = np.nanpercentile(lst01, 5)
+        sinks_rc = np.argwhere(np.isfinite(lst01) & (lst01 <= threshold))
+    return {rc_to_node[(int(r), int(c))] for r, c in sinks_rc if (int(r), int(c)) in rc_to_node}
 
 
-    # --- Google Earth Overlay Export ---
-    import simplekml
-    cheeger_tif = out/'cheeger_bottleneck.tif'
-    resistance_tif = out/'resistance_proxy.tif'
-    cheeger_kml = out/'cheeger_bottleneck.kml'
-    resistance_kml = out/'resistance_proxy.kml'
-    # Always reproject overlays to EPSG:4326 for web mapping
-    dst_crs = 'EPSG:4326'
-    def reproject_array(arr, src_transform, src_crs, dst_crs, city_geom=None):
-        # If city_geom is available, use its bounds for output transform
-        import numpy as np
-        from rasterio.transform import from_bounds
-        bounds = None
-        if city_geom is not None:
-            import sys
-            print(f"[DEBUG] Using city_geom bounds for transform: {city_geom.bounds}")
-            sys.stdout.flush()
-            minx, miny, maxx, maxy = city_geom.bounds
-            height, width = arr.shape
-            dst_transform = from_bounds(minx, miny, maxx, maxy, width, height)
-        else:
-            dst_transform, width, height = rasterio.warp.calculate_default_transform(
-                src_crs, dst_crs, arr.shape[1], arr.shape[0], *rasterio.transform.array_bounds(arr.shape[0], arr.shape[1], src_transform)
-            )
-            # Apply half-pixel shift for web map alignment
-            dst_transform = dst_transform * Affine.translation(0.5, 0.5)
-        arr_reproj = np.empty(arr.shape, dtype=arr.dtype)
-        rasterio.warp.reproject(
-            source=arr,
-            destination=arr_reproj,
-            src_transform=src_transform,
-            src_crs=src_crs,
-            dst_transform=dst_transform,
-            dst_crs=dst_crs,
-            resampling=rasterio.warp.Resampling.nearest
-        )
-        return arr_reproj, dst_transform
+def _selection_mask(G, selected_nodes, shape):
+    mask = np.zeros(shape, dtype=bool)
+    for u in selected_nodes:
+        if u in G:
+            r, c = G.nodes[u]["rc"]
+            mask[r, c] = True
+    return mask
 
-    # --- Mask overlays to city boundary before export ---
 
-    import geopandas as gpd
-    from rasterio import features
-    city_boundary_path = "data/boston_boundary_precise.geojson"
-    import os
-    if not os.path.exists(city_boundary_path):
-        raise FileNotFoundError(f"Authoritative city boundary file not found: {city_boundary_path}")
-    city_geom = None
-    city_geom = None
+def _cut_boundary_mask(G, selected_nodes, shape, dilation=2):
+    boundary = np.zeros(shape, dtype=bool)
+    selected_nodes = set(selected_nodes)
+    for u, v in G.edges():
+        if (u in selected_nodes) == (v in selected_nodes):
+            continue
+        for node in (u, v):
+            r, c = G.nodes[node]["rc"]
+            boundary[r, c] = True
+
+    if dilation <= 0 or not boundary.any():
+        return boundary
     try:
-        import fiona
-        city_gdf = gpd.read_file(city_boundary_path)
-        city_gdf = city_gdf.to_crs(dst_crs)
-        city_geom = city_gdf.unary_union
-        print(f"[DEBUG] Loaded city boundary from {city_boundary_path}, bounds: {city_geom.bounds}")
-        import sys
-        sys.stdout.flush()
-    except Exception as e:
-        print(f"[WARN] geopandas failed to read city boundary: {e}. Trying shapely directly.")
-    if city_geom is None:
+        from scipy import ndimage
+
+        return ndimage.binary_dilation(boundary, iterations=dilation)
+    except Exception:
+        rows, cols = np.where(boundary)
+        expanded = boundary.copy()
+        for row, col in zip(rows, cols):
+            r0 = max(0, row - dilation)
+            r1 = min(shape[0], row + dilation + 1)
+            c0 = max(0, col - dilation)
+            c1 = min(shape[1], col + dilation + 1)
+            expanded[r0:r1, c0:c1] = True
+        return expanded
+
+
+def _distance_to_sinks(G, sinks, shape):
+    H = G.copy()
+    super_sink = -1
+    for sink in sinks:
+        H.add_edge(super_sink, sink, cost=0.0, w=1.0)
+    dist = nx.single_source_dijkstra_path_length(H, super_sink, weight="cost")
+    dist_map = np.full(shape, np.nan, dtype="float32")
+    for node, value in dist.items():
+        if node == super_sink or node not in G:
+            continue
+        r, c = G.nodes[node]["rc"]
+        dist_map[r, c] = value
+    return normalize(-dist_map)
+
+
+def _cheeger_priority(cheeger_mask, lst01, resistance):
+    heat = np.nan_to_num(lst01, nan=0.0)
+    poor_access = 1.0 - np.nan_to_num(resistance, nan=0.0)
+    priority = (0.65 * heat) + (0.35 * poor_access)
+    return np.where(cheeger_mask, np.clip(priority, 0, 1), 0).astype("float32")
+
+
+def _component_labels(mask):
+    try:
+        from scipy import ndimage
+
+        labels, count = ndimage.label(mask, structure=np.ones((3, 3), dtype=int))
+        return labels, count
+    except Exception:
+        labels = np.zeros(mask.shape, dtype=int)
+        count = 0
+        current = 0
+        for start in zip(*np.where(mask & (labels == 0))):
+            current += 1
+            stack = [start]
+            labels[start] = current
+            while stack:
+                r, c = stack.pop()
+                for dr in (-1, 0, 1):
+                    for dc in (-1, 0, 1):
+                        if dr == 0 and dc == 0:
+                            continue
+                        rr, cc = r + dr, c + dc
+                        if 0 <= rr < mask.shape[0] and 0 <= cc < mask.shape[1] and mask[rr, cc] and labels[rr, cc] == 0:
+                            labels[rr, cc] = current
+                            stack.append((rr, cc))
+        return labels, current
+
+
+def _nearest_sink_location(G, sinks, center_row, center_col, transform):
+    if not sinks:
+        return None
+
+    best = None
+    best_dist = None
+    for sink in sinks:
+        if sink not in G:
+            continue
+        row, col = G.nodes[sink]["rc"]
+        dist = float(np.hypot(row - center_row, col - center_col))
+        if best_dist is None or dist < best_dist:
+            lon, lat = transform * (col + 0.5, row + 0.5)
+            best = {"latitude": float(lat), "longitude": float(lon), "pixel_distance": dist}
+            best_dist = dist
+    return best
+
+
+def _priority_class(priority, heat, access):
+    if priority >= 0.7 or (heat >= 0.65 and access < 0.45):
+        return "High"
+    if priority >= 0.45 or heat >= 0.55 or access < 0.55:
+        return "Medium"
+    return "Watch"
+
+
+def _make_recommendations(cheeger_mask, priority, lst01, nd01, resistance, transform, G=None, sinks=None, max_items=5):
+    labels, count = _component_labels(cheeger_mask)
+    recs = []
+    for label_id in range(1, count + 1):
+        region = labels == label_id
+        pixel_count = int(region.sum())
+        if pixel_count == 0:
+            continue
+        rows, cols = np.where(region)
+        center_row = float(rows.mean())
+        center_col = float(cols.mean())
+        lon, lat = transform * (center_col + 0.5, center_row + 0.5)
+        mean_heat = float(np.nanmean(lst01[region]))
+        mean_priority = float(np.nanmean(priority[region]))
+        mean_access = float(np.nanmean(resistance[region]))
+        mean_ndvi = float(np.nanmean(nd01[region])) if nd01 is not None else None
+        nearest_sink = _nearest_sink_location(G, sinks or set(), center_row, center_col, transform) if G is not None else None
+        priority_class = _priority_class(mean_priority, mean_heat, mean_access)
+
+        actions = [
+            "Create or reinforce a continuous shaded/vegetated corridor through this bottleneck.",
+            "Prioritize interventions along streets, parcels, or open-space edges that connect this region to nearby high-NDVI cooling sinks.",
+        ]
+        if mean_ndvi is None or mean_ndvi < 0.35:
+            actions.append("Add street trees, planting strips, pocket parks, and soil-volume improvements because vegetation is low here.")
+        else:
+            actions.append("Protect and connect existing vegetation; infill canopy gaps rather than treating the area as blank-slate planting.")
+        if mean_heat >= 0.65:
+            actions.append("Use cool pavement, shade structures, and high-albedo roofs on adjacent hardscape because local heat intensity is high.")
+        if mean_access < 0.45:
+            actions.append("Improve links toward cooling sinks first; the resistance proxy says cooling access is currently weak.")
+
+        if nearest_sink is not None:
+            street_level_guidance = (
+                "Start with the street segments and public-realm edges around the priority coordinate, "
+                "then extend shade/green infrastructure along the walking or street corridor toward the nearest inferred cooling sink."
+            )
+        else:
+            street_level_guidance = (
+                "Start with the street segments and public-realm edges around the priority coordinate, "
+                "then connect the intervention to the nearest visible park, canopy corridor, waterfront edge, or other cooling asset."
+            )
+
+        recs.append(
+            {
+                "rank": 0,
+                "latitude": float(lat),
+                "longitude": float(lon),
+                "map_url": f"https://www.google.com/maps/search/?api=1&query={float(lat):.6f},{float(lon):.6f}",
+                "priority_class": priority_class,
+                "pixel_count": pixel_count,
+                "priority": mean_priority,
+                "heat_intensity": mean_heat,
+                "cooling_access": mean_access,
+                "ndvi": mean_ndvi,
+                "nearest_cooling_sink": nearest_sink,
+                "street_level_guidance": street_level_guidance,
+                "actions": actions,
+            }
+        )
+
+    recs.sort(key=lambda item: (item["priority"], item["pixel_count"]), reverse=True)
+    for idx, rec in enumerate(recs[:max_items], start=1):
+        rec["rank"] = idx
+    return recs[:max_items]
+
+
+def _optimize_interventions(G, cheeger_set, sinks, boost=1.5, budget_fraction=0.04):
+    """Greedy conductance boost over thermal bottleneck edges.
+
+    The paper frames intervention selection as submodular optimization with
+    certificates. This lightweight implementation uses the same monotone design
+    idea for the demo: strengthen a bounded set of Cheeger-boundary/sink-adjacent
+    conductances and report the resulting spectral/reliability changes.
+    """
+    G_opt = G.copy()
+    if G_opt.number_of_edges() == 0:
+        return G_opt, []
+
+    boundary_edges = []
+    for u, v, data in G.edges(data=True):
+        crosses_cut = (u in cheeger_set) != (v in cheeger_set)
+        touches_sink = u in sinks or v in sinks
+        if crosses_cut or touches_sink:
+            boundary_edges.append((u, v, data.get("w", 1.0)))
+    if not boundary_edges:
+        boundary_edges = [(u, v, d.get("w", 1.0)) for u, v, d in G.edges(data=True)]
+
+    boundary_edges.sort(key=lambda item: item[2])
+    budget = max(1, int(budget_fraction * len(boundary_edges)))
+    chosen = boundary_edges[:budget]
+    for u, v, _ in chosen:
+        edge = G_opt[u][v]
+        edge["w"] = float(edge.get("w", 1.0) * boost)
+        edge["cost"] = float(edge.get("cost", 1.0) / boost)
+    return G_opt, [(u, v) for u, v, _ in chosen]
+
+
+def _save_geotiff(arr, transform, crs, path, dtype, nodata=0):
+    try:
+        import rasterio
+
+        profile = {
+            "driver": "GTiff",
+            "height": arr.shape[0],
+            "width": arr.shape[1],
+            "count": 1,
+            "dtype": dtype,
+            "crs": crs,
+            "transform": transform,
+            "nodata": nodata,
+            "compress": "lzw",
+        }
+        clean = np.nan_to_num(arr, nan=nodata)
+        with rasterio.open(path, "w", **profile) as dst:
+            dst.write(clean.astype(dtype), 1)
+        return True
+    except Exception as exc:
+        print(f"[WARN] GeoTIFF export failed for {path}: {exc}")
+        return False
+
+
+def _save_cheeger_geojson(priority_arr, transform, crs, path, min_priority=1.0):
+    try:
+        import json
+        from rasterio.features import shapes
+        from shapely.geometry import shape, mapping
+        from shapely.ops import transform as shapely_transform
+        from pyproj import Transformer
+
+        mask = np.isfinite(priority_arr) & (priority_arr >= min_priority)
+        features = []
+        transformer = None
+        if crs and str(crs).upper() not in {"EPSG:4326", "OGC:CRS84"}:
+            transformer = Transformer.from_crs(crs, "EPSG:4326", always_xy=True)
+
+        for geom, value in shapes(priority_arr.astype("float32"), mask=mask, transform=transform):
+            geom_obj = shape(geom)
+            if geom_obj.is_empty:
+                continue
+            if transformer is not None:
+                geom_obj = shapely_transform(transformer.transform, geom_obj)
+            features.append(
+                {
+                    "type": "Feature",
+                    "geometry": mapping(geom_obj),
+                    "properties": {
+                        "priority": float(value),
+                        "priority_class": "High" if value >= 70 else "Medium" if value >= 40 else "Watch",
+                    },
+                }
+            )
+
+        payload = {
+            "type": "FeatureCollection",
+            "name": "Cheeger Bottleneck Priority",
+            "features": features,
+        }
+        with open(path, "w") as f:
+            json.dump(payload, f)
+        return True
+    except Exception as exc:
+        print(f"[WARN] Cheeger GeoJSON export failed for {path}: {exc}")
+        return False
+
+
+def _save_resistance_zones_geojson(resistance_arr, transform, crs, path, max_access=35.0):
+    try:
+        import json
+        from rasterio.features import shapes
+        from shapely.geometry import shape, mapping
+        from shapely.ops import transform as shapely_transform
+        from pyproj import Transformer
+
+        mask = np.isfinite(resistance_arr) & (resistance_arr > 0) & (resistance_arr <= max_access)
+        features = []
+        transformer = None
+        if crs and str(crs).upper() not in {"EPSG:4326", "OGC:CRS84"}:
+            transformer = Transformer.from_crs(crs, "EPSG:4326", always_xy=True)
+
+        for geom, value in shapes(resistance_arr.astype("float32"), mask=mask, transform=transform):
+            geom_obj = shape(geom)
+            if geom_obj.is_empty:
+                continue
+            if transformer is not None:
+                geom_obj = shapely_transform(transformer.transform, geom_obj)
+            access = float(value)
+            features.append(
+                {
+                    "type": "Feature",
+                    "geometry": mapping(geom_obj),
+                    "properties": {
+                        "cooling_access": access,
+                        "access_class": "Very Low" if access <= 20 else "Low",
+                    },
+                }
+            )
+
+        payload = {
+            "type": "FeatureCollection",
+            "name": "Low Cooling Access Zones",
+            "features": features,
+        }
+        with open(path, "w") as f:
+            json.dump(payload, f)
+        return True
+    except Exception as exc:
+        print(f"[WARN] Resistance zones GeoJSON export failed for {path}: {exc}")
+        return False
+
+
+def _load_boundary_geometry(boundary_path, dst_crs):
+    try:
         import json
         from shapely.geometry import shape
-        gj = None
-        try:
-            with open(city_boundary_path) as f:
-                gj = json.load(f)
-        except Exception as e2:
-            print(f"[ERROR] Could not load city boundary file: {e2}")
-        if gj is not None:
-            try:
-                from shapely.geometry import shape, GeometryCollection
-                if gj.get("type") == "FeatureCollection":
-                    geoms = [shape(f["geometry"]) for f in gj["features"]]
-                    # GeometryCollection is already a merged geometry; do not call unary_union again
-                    city_geom = GeometryCollection(geoms)
-                elif gj.get("type") == "Feature":
-                    city_geom = shape(gj["geometry"])
-                else:
-                    city_geom = shape(gj)
-                print(f"[DEBUG] Loaded city boundary from {city_boundary_path} (shapely), bounds: {city_geom.bounds}")
-                import sys
-                sys.stdout.flush()
-            except Exception as e3:
-                print(f"[ERROR] Could not parse city boundary geometry: {e3}")
-    if city_geom is None:
-        raise RuntimeError(f"Failed to load city boundary geometry from {city_boundary_path}")
+        from shapely.ops import transform as shapely_transform
+        from pyproj import Transformer
 
-
-    import rasterio.mask
-    def mask_to_boundary(arr, tform, crs, geom):
-        # Always mask to merged city boundary
-        import rasterio
-        from rasterio.io import MemoryFile
-        import shapely
-        if hasattr(geom, 'geoms'):
-            merged_geom = shapely.ops.unary_union(geom.geoms)
+        with open(boundary_path) as f:
+            geojson = json.load(f)
+        if geojson.get("type") == "FeatureCollection":
+            geometries = [shape(feature["geometry"]) for feature in geojson["features"]]
+        elif geojson.get("type") == "Feature":
+            geometries = [shape(geojson["geometry"])]
         else:
-            merged_geom = geom
-        with MemoryFile() as memfile:
-            with memfile.open(
-                driver='GTiff',
-                height=arr.shape[0], width=arr.shape[1],
-                count=1, dtype=arr.dtype,
-                crs=crs, transform=tform
-            ) as src:
-                src.write(arr, 1)
-                masked, masked_transform = rasterio.mask.mask(src, [merged_geom], crop=False, filled=True, invert=False)
-                return masked[0]
+            geometries = [shape(geojson)]
 
-    # Cheeger
-    try:
-        import sys
-        arr, tform = sel.astype('uint8'), transform
-        tform = tform * Affine.translation(0.5, 0.5)
-        print(f"[DEBUG] city_geom before reproject_array: {city_geom}")
-        if city_geom is not None:
-            print(f"[DEBUG] city_geom.bounds before reproject_array: {city_geom.bounds}")
-        sys.stdout.flush()
-        # Always reproject to EPSG:4326 for overlays
-        arr_reproj, tform_reproj = reproject_array(arr, tform, crs, dst_crs, city_geom)
-        if city_geom is not None:
-            arr_reproj = mask_to_boundary(arr_reproj, tform_reproj, dst_crs, city_geom)
-        with rasterio.open(
-            cheeger_tif, 'w',
-            driver='GTiff',
-            height=arr_reproj.shape[0], width=arr_reproj.shape[1],
-            count=1, dtype='uint8',
-            crs=dst_crs, transform=tform_reproj
-        ) as dst:
-            dst.write(arr_reproj, 1)
-    except Exception as e:
-        print(f"[WARN] Cheeger GeoTIFF export failed: {e}")
-    # Resistance
-    try:
-        arr, tform = d01.astype('float32'), transform
-        tform = tform * Affine.translation(0.5, 0.5)
-        arr_reproj, tform_reproj = reproject_array(arr, tform, crs, dst_crs, city_geom)
-        if city_geom is not None:
-            arr_reproj = mask_to_boundary(arr_reproj, tform_reproj, dst_crs, city_geom)
-        with rasterio.open(
-            resistance_tif, 'w',
-            driver='GTiff',
-            height=arr_reproj.shape[0], width=arr_reproj.shape[1],
-            count=1, dtype='float32',
-            crs=dst_crs, transform=tform_reproj
-        ) as dst:
-            dst.write(arr_reproj, 1)
-    except Exception as e:
-        print(f"[WARN] Resistance GeoTIFF export failed: {e}")
+        if str(dst_crs).upper() not in {"EPSG:4326", "OGC:CRS84"}:
+            transformer = Transformer.from_crs("EPSG:4326", dst_crs, always_xy=True)
+            geometries = [shapely_transform(transformer.transform, geom) for geom in geometries]
+        return [geom for geom in geometries if not geom.is_empty]
+    except Exception as exc:
+        print(f"[WARN] Could not load boundary geometry from {boundary_path}: {exc}")
+        return []
 
-    # --- Overlay alignment check (auto QA) ---
-    # Dynamically select city boundary file based on city context
-    import glob
-    city = None
-    # Try to infer city from overlay file names or session context
-    for overlay in [cheeger_tif, resistance_tif]:
-        name = str(overlay).lower()
-        for c in ["boston", "nyc", "chicago", "la", "houston"]:
-            if c in name:
-                city = c
-                break
-    if city is None:
-        city = "boston"  # fallback
-    boundary_candidates = [
-        f"data/{city}_boundary_precise.geojson",
-        f"{city}_boundary.geojson",
-        f"data/{city}_boundary.geojson",
-        f"../{city}_boundary.geojson"
-    ]
-    city_boundary_path = None
-    for candidate in boundary_candidates:
-        if os.path.exists(candidate):
-            city_boundary_path = candidate
-            break
-    if city_boundary_path:
-        import subprocess
-        print(f"[QA] Checking Cheeger overlay alignment for {city}...")
-        subprocess.run([
-            "python3", "check_overlay_alignment.py", str(cheeger_tif), city_boundary_path
-        ], cwd=os.path.dirname(__file__) or ".")
-        print(f"[QA] Checking Resistance overlay alignment for {city}...")
-        subprocess.run([
-            "python3", "check_overlay_alignment.py", str(resistance_tif), city_boundary_path
-        ], cwd=os.path.dirname(__file__) or ".")
-    else:
-        print("[QA] City boundary file not found, skipping overlay alignment check.")
-    # Export Cheeger bottleneck as KML overlay
-    # Export Cheeger bottleneck as KML overlay using raster bounds
+
+def _mask_to_boundary(arr, transform, boundary_geometries, nodata=0):
+    if not boundary_geometries:
+        return arr
+    try:
+        from rasterio.features import geometry_mask
+
+        inside = geometry_mask(
+            [geom.__geo_interface__ for geom in boundary_geometries],
+            out_shape=arr.shape,
+            transform=transform,
+            invert=True,
+        )
+        return np.where(inside, arr, nodata)
+    except Exception as exc:
+        print(f"[WARN] Boundary mask failed: {exc}")
+        return arr
+
+
+def _save_kml(tif_path, kml_path, name):
     try:
         import rasterio
-        with rasterio.open(str(cheeger_tif)) as src:
+        import simplekml
+
+        with rasterio.open(str(tif_path)) as src:
             bounds = src.bounds
         kml = simplekml.Kml()
         kml.newgroundoverlay(
-            name="Cheeger Bottleneck",
-            icon=str(cheeger_tif),
+            name=name,
+            icon=str(tif_path),
             latlonbox=simplekml.LatLonBox(
                 north=bounds.top,
                 south=bounds.bottom,
                 east=bounds.right,
-                west=bounds.left
-            )
+                west=bounds.left,
+            ),
         )
-        kml.save(str(cheeger_kml))
-    except Exception as e:
-        print(f"[WARN] Cheeger KML export failed: {e}")
-    # Export resistance proxy as KML overlay
-    try:
-        import rasterio
-        with rasterio.open(str(resistance_tif)) as src:
-            bounds = src.bounds
-        kml = simplekml.Kml()
-        kml.newgroundoverlay(
-            name="Resistance Proxy",
-            icon=str(resistance_tif),
-            latlonbox=simplekml.LatLonBox(
-                north=bounds.top,
-                south=bounds.bottom,
-                east=bounds.right,
-                west=bounds.left
-            )
+        kml.save(str(kml_path))
+        return True
+    except Exception as exc:
+        print(f"[WARN] KML export failed for {kml_path}: {exc}")
+        return False
+
+
+def _save_figures(out, lst01, nd01, cheeger_mask, cheeger_priority, resistance, p_vals, frac_base, frac_opt, lam2, lam2_opt, rel_base, rel_opt):
+    import matplotlib.pyplot as plt
+
+    figures = []
+
+    fig1 = out / "fig1.png"
+    plt.figure(figsize=(7, 5))
+    plt.title("Pareto: Spectral Gap vs Cooling Reliability")
+    plt.scatter([lam2], [rel_base], c="tab:blue", s=80, label="Baseline")
+    plt.scatter([lam2_opt], [rel_opt], c="tab:orange", s=80, label="Intervention")
+    plt.xlabel("Spectral gap lambda2")
+    plt.ylabel("Sink connectivity reliability")
+    plt.legend()
+    plt.tight_layout()
+    plt.savefig(fig1, dpi=160)
+    plt.close()
+    figures.append(fig1)
+
+    fig2 = out / "fig2.png"
+    plt.figure(figsize=(7, 5))
+    plt.title("Bond Percolation Phase Scan")
+    plt.plot(p_vals, frac_base, "-o", label="Baseline")
+    plt.plot(p_vals, frac_opt, "-s", label="Intervention")
+    plt.axhline(0.5, color="0.55", ls="--", lw=1)
+    plt.xlabel("Bond retention probability p")
+    plt.ylabel("Giant component fraction")
+    plt.legend()
+    plt.tight_layout()
+    plt.savefig(fig2, dpi=160)
+    plt.close()
+    figures.append(fig2)
+
+    fig3 = out / "fig3.png"
+    plt.figure(figsize=(7, 6))
+    plt.title("Cheeger Thermal Bottleneck Priority")
+    plt.imshow(lst01, cmap="inferno")
+    overlay = plt.imshow(np.ma.masked_where(~cheeger_mask, cheeger_priority), cmap="plasma", alpha=0.65, vmin=0, vmax=1)
+    plt.colorbar(overlay, label="Bottleneck priority")
+    plt.axis("off")
+    plt.tight_layout()
+    plt.savefig(fig3, dpi=160)
+    plt.close()
+    figures.append(fig3)
+
+    fig4 = out / "fig4.png"
+    plt.figure(figsize=(7, 6))
+    plt.title("Cooling Sink Resistance Proxy")
+    plt.imshow(resistance, cmap="YlGnBu", vmin=0, vmax=1)
+    plt.axis("off")
+    plt.colorbar(label="Higher = easier cooling access")
+    plt.tight_layout()
+    plt.savefig(fig4, dpi=160)
+    plt.close()
+    figures.append(fig4)
+
+    if nd01 is not None:
+        fig5 = out / "fig_ndvi.png"
+        plt.figure(figsize=(6, 5))
+        plt.title("NDVI Cooling Sink Field")
+        plt.imshow(nd01, cmap="Greens", vmin=0, vmax=1)
+        plt.axis("off")
+        plt.tight_layout()
+        plt.savefig(fig5, dpi=140)
+        plt.close()
+
+    return figures
+
+
+def run_pipeline(
+    lst_path,
+    ndvi_path=None,
+    out_dir=".",
+    progress_callback=None,
+    connect8=True,
+    alpha=3.0,
+    beta=0.6,
+    max_size=220,
+    reliability_trials=64,
+):
+    t0 = time.time()
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+
+    def progress(percent, message):
+        if progress_callback:
+            progress_callback(percent, message)
+
+    progress(5, "Loading raster data...")
+    lst, ndvi, transform, crs = _load_inputs(lst_path, ndvi_path, max_size=max_size)
+
+    progress(12, "Preprocessing LST/NDVI fields...")
+    lst01, nd01 = _preprocess(lst, ndvi)
+
+    progress(22, "Building weighted urban conductance graph...")
+    G, _ = build_weighted_grid(lst01, nd01, connect8=connect8, alpha=alpha, beta=beta)
+    if G.number_of_nodes() < 2:
+        raise ValueError("Input rasters did not produce a connected analysis graph.")
+
+    progress(35, "Computing spectral gap and Cheeger bottleneck...")
+    lam2, fiedler, nodes, deg = lambda2_and_fiedler(G)
+    phi, cheeger_set = sweep_conductance(G, fiedler, nodes, deg)
+    cheeger_mask = _cut_boundary_mask(G, cheeger_set, lst01.shape)
+
+    progress(48, "Finding cooling sinks and resistance proxy...")
+    sinks = _sink_nodes(G, nd01, lst01)
+    resistance = _distance_to_sinks(G, sinks, lst01.shape)
+    cheeger_priority = _cheeger_priority(cheeger_mask, lst01, resistance)
+    recommendations = _make_recommendations(cheeger_mask, cheeger_priority, lst01, nd01, resistance, transform, G=G, sinks=sinks)
+
+    progress(58, "Applying bottleneck intervention scenario...")
+    G_opt, chosen_edges = _optimize_interventions(G, cheeger_set, sinks)
+    lam2_opt, fiedler_opt, nodes_opt, deg_opt = lambda2_and_fiedler(G_opt)
+    phi_opt, _ = sweep_conductance(G_opt, fiedler_opt, nodes_opt, deg_opt)
+
+    progress(68, "Running percolation and reliability estimates...")
+    p_vals = np.linspace(0.1, 1.0, 10)
+    frac_base = percolation_scan(G, list(p_vals), rng=np.random.default_rng(42))
+    frac_opt = percolation_scan(G_opt, list(p_vals), rng=np.random.default_rng(43))
+    rel_base = reliability_to_sinks(G, sinks, p_keep=0.7, trials=reliability_trials, rng=np.random.default_rng(123))
+    rel_opt = reliability_to_sinks(G_opt, sinks, p_keep=0.7, trials=reliability_trials, rng=np.random.default_rng(124))
+
+    progress(82, "Saving figures and overlays...")
+    figures = _save_figures(out, lst01, nd01, cheeger_mask, cheeger_priority, resistance, p_vals, frac_base, frac_opt, lam2, lam2_opt, rel_base, rel_opt)
+    cheeger_tif = out / "cheeger_bottleneck.tif"
+    resistance_tif = out / "resistance_proxy.tif"
+    cheeger_geojson = out / "cheeger_bottleneck.geojson"
+    resistance_zones_geojson = out / "low_cooling_access_zones.geojson"
+    boundary_geometries = _load_boundary_geometry("data/boston_boundary_precise.geojson", crs)
+    cheeger_export = _mask_to_boundary((100 * cheeger_priority).astype("float32"), transform, boundary_geometries, nodata=0)
+    resistance_export = _mask_to_boundary((100 * resistance).astype("float32"), transform, boundary_geometries, nodata=0)
+    _save_geotiff(cheeger_export, transform, crs, cheeger_tif, "float32", nodata=0)
+    _save_cheeger_geojson(cheeger_export, transform, crs, cheeger_geojson)
+    _save_geotiff(resistance_export, transform, crs, resistance_tif, "float32", nodata=0)
+    _save_resistance_zones_geojson(resistance_export, transform, crs, resistance_zones_geojson)
+    _save_kml(cheeger_tif, out / "cheeger_bottleneck.kml", "Cheeger Thermal Bottleneck")
+    _save_kml(resistance_tif, out / "resistance_proxy.kml", "Cooling Sink Resistance Proxy")
+
+    progress(92, "Generating analysis report...")
+    top_recommendation = ""
+    if recommendations:
+        top = recommendations[0]
+        top_recommendation = (
+            f"Top mitigation priority: near {top['latitude']:.5f}, {top['longitude']:.5f}; "
+            f"priority {top['priority']:.3f}; recommended action: {top['actions'][0]}\n"
         )
-        kml.save(str(resistance_kml))
-    except Exception as e:
-        print(f"[WARN] Resistance KML export failed: {e}")
 
-    # --- Report Generation ---
-    from core import report
-    figures = [out/'fig1.png', out/'fig2.png', out/'fig3.png', out/'fig4.png']
-    summary = f"Spectral gap (baseline): {lam2:.4f}\nSpectral gap (optimized): {lam2_opt:.4f}\n" \
-              f"Reliability (baseline): {rel_base:.4f}\nReliability (optimized): {rel_opt:.4f}"
-    pdf_path = out/'Full_Spectral_Urbanism_Paper_with_Appendix.pdf'
-    docx_path = out/'Full_Spectral_Urbanism_Paper_with_Appendix.docx'
-    zip_path = out/'Full_Spectral_Urbanism_Paper_Package_with_Appendix.zip'
+    summary = (
+        f"Spectral gap lambda2 (baseline): {lam2:.6f}\n"
+        f"Spectral gap lambda2 (intervention): {lam2_opt:.6f}\n"
+        f"Conductance phi (baseline): {phi:.6f}\n"
+        f"Conductance phi (intervention): {phi_opt:.6f}\n"
+        f"Reliability to cooling sinks (baseline): {rel_base:.6f}\n"
+        f"Reliability to cooling sinks (intervention): {rel_opt:.6f}\n"
+        f"Intervention edges boosted: {len(chosen_edges)}\n"
+        f"Priority bottleneck regions found: {len(recommendations)}\n"
+        f"{top_recommendation}"
+        "Implementation note: GMRF posterior fields, formal FPRAS certificates, "
+        "and full submodular proof certificates are represented here by deterministic "
+        "raster graph analysis plus Monte Carlo reliability/percolation proxies."
+    )
+    report_pdf = out / "Spectral_Urbanism_Analysis_Report.pdf"
+    report_docx = out / "Spectral_Urbanism_Analysis_Report.docx"
+    report_zip = out / "Spectral_Urbanism_Analysis_Package.zip"
+    recommendations_json = out / "mitigation_recommendations.json"
     try:
-        report.generate_pdf(pdf_path, figures=figures, summary_text=summary)
-    except Exception as e:
-        print(f"[WARN] PDF generation failed: {e}")
-    try:
-        report.generate_docx(docx_path, figures=figures, summary_text=summary)
-    except Exception as e:
-        print(f"[WARN] DOCX generation failed: {e}")
-    try:
-        report.generate_zip(zip_path, [pdf_path, docx_path] + [str(f) for f in figures])
-    except Exception as e:
-        print(f"[WARN] ZIP generation failed: {e}")
+        import json
 
+        with open(recommendations_json, "w") as f:
+            json.dump({"recommendations": recommendations}, f, indent=2)
+    except Exception as exc:
+        print(f"[WARN] Could not write mitigation recommendations: {exc}")
+    try:
+        from core import report
+
+        report.generate_pdf(report_pdf, figures=figures, summary_text=summary)
+        report.generate_docx(report_docx, figures=figures, summary_text=summary)
+        report.generate_zip(report_zip, [report_pdf, report_docx, recommendations_json, cheeger_tif, cheeger_geojson, resistance_tif, resistance_zones_geojson, *figures])
+    except Exception as exc:
+        print(f"[WARN] Report generation failed: {exc}")
+
+    res = Results()
+    res.lambda2_baseline = lam2
+    res.lambda2_opt = lam2_opt
+    res.phi_baseline = phi
+    res.phi_opt = phi_opt
+    res.reliab_baseline = rel_base
+    res.reliab_opt = rel_opt
+    res.percolation_p = list(map(float, p_vals))
+    res.percolation_baseline = list(map(float, frac_base))
+    res.percolation_opt = list(map(float, frac_opt))
+    res.figures = figures
+    res.recommendations = recommendations
+    res.summary = summary
+    res.outputs = {
+        "cheeger_tif": cheeger_tif,
+        "cheeger_geojson": cheeger_geojson,
+        "resistance_tif": resistance_tif,
+        "resistance_zones_geojson": resistance_zones_geojson,
+        "report_pdf": report_pdf,
+        "report_docx": report_docx,
+        "report_zip": report_zip,
+        "recommendations_json": recommendations_json,
+        "runtime_seconds": time.time() - t0,
+    }
+    progress(100, "Pipeline complete.")
     return res
-
-if __name__ == "__main__":
-    # Example usage: adjust lst_path and ndvi_path as needed
-    run_pipeline("data/demo_lst.tif", None)
