@@ -10,6 +10,10 @@ import uuid
 from shapely.geometry import MultiPolygon, Polygon, shape
 import requests
 import folium
+from core.ui import configure_premium_page, render_card, render_hero
+from core.cities import city_focus_hint, city_legend_colors, city_map_center, city_map_zoom, city_onboarding_card, city_preferred_overlay
+
+configure_premium_page("Results — Urban Heat Overlays", page_icon="🗺️")
 
 # --- Overlay and Boundary Config ---
 TIFF_FILES = [
@@ -28,13 +32,12 @@ def infer_city_from_overlay(tiff_files, key_prefix=None):
                 return city
     if "city" in st.session_state:
         return st.session_state["city"].lower()
-    # If key_prefix is None, use a truly unique key (e.g., id of tiff_files)
-    if key_prefix is None:
-        key_prefix = str(id(tiff_files))
-    unique_key = f"city_boundary_overlay_input_{key_prefix}_{np.random.randint(0, 1e9)}"
-    return st.text_input("Enter city name for boundary overlay:", value="boston", key=unique_key).lower()
+    return "custom"
 
 def get_city_boundary_path(city):
+    boundary_path = st.session_state.get("boundary_path")
+    if boundary_path and Path(boundary_path).exists():
+        return boundary_path
     candidates = [
         f"data/{city}_boundary_precise.geojson",
         f"{city}_boundary.geojson",
@@ -259,6 +262,55 @@ def load_recommendations():
         st.warning(f"Could not read mitigation recommendations: {exc}")
         return []
 
+def load_cost_sources():
+    path = Path("mitigation_recommendations.json")
+    if not path.exists():
+        return []
+    try:
+        with open(path) as f:
+            payload = json.load(f)
+        return payload.get("cost_sources", [])
+    except Exception as exc:
+        st.warning(f"Could not read cost sources: {exc}")
+        return []
+
+def load_planning_payload():
+    path = Path("mitigation_recommendations.json")
+    if not path.exists():
+        return {}
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception as exc:
+        st.warning(f"Could not read planning payload: {exc}")
+        return {}
+
+def display_city_context():
+    planning_payload = load_planning_payload()
+    if not isinstance(planning_payload, dict):
+        return
+    city_onboarding = planning_payload.get("city_onboarding", {})
+    budget_plan = planning_payload.get("budget_plan", {})
+    if not isinstance(city_onboarding, dict) or not city_onboarding.get("city"):
+        return
+
+    city = city_onboarding.get("city", {})
+    city_key = city.get("key")
+    card = city_onboarding_card(city_key, city_onboarding.get("boundary_path"))
+    if budget_plan and budget_plan.get("city_cost_multiplier") is not None:
+        card["planning_multiplier"] = float(budget_plan.get("city_cost_multiplier"))
+
+    st.info(
+        f"Active city: {card['city_name']} · Boundary loaded: {'yes' if card['boundary_available'] else 'no'} · "
+        f"Planning multiplier: {card['planning_multiplier']:.2f}"
+    )
+    if card.get("boundary_path"):
+        st.caption(f"Boundary path: {card['boundary_path']}")
+    if card.get("planning_notes"):
+        st.caption(card["planning_notes"])
+    elif card.get("demo_notes"):
+        st.caption(card["demo_notes"])
+
 @st.cache_data(show_spinner=False)
 def geocode_osm(query):
     params = {
@@ -348,13 +400,16 @@ def classify_location(cheeger, resistance, heat, ndvi):
 
 def address_heat_lookup():
     st.subheader("Street or Address Heat Check")
+    active_city_key = st.session_state.get("city", "custom")
+    active_city_card = city_onboarding_card(active_city_key, st.session_state.get("boundary_path"))
+    active_city_name = active_city_card.get("city_name", "Selected city")
     st.markdown(
         """
-Use OpenStreetMap to look up a Boston street or address, then sample the generated heat-analysis layers at that location. This answers: is this place in a Cheeger bottleneck, does it have weak cooling access, and what should be done nearby?
+Use OpenStreetMap to look up a street or address in the active city, then sample the generated heat-analysis layers at that location. This answers: is this place in a Cheeger bottleneck, does it have weak cooling access, and what should be done nearby?
 """
     )
     with st.form("address_heat_lookup_form"):
-        query = st.text_input("Street or address", value="", placeholder="Example: 700 Boylston St, Boston, MA")
+        query = st.text_input("Street or address", value="", placeholder=f"Example: 700 Boylston St, {active_city_name}")
         address_layer = st.selectbox(
             "Map layer for this address",
             ["Cheeger Bottleneck Priority", "Resistance Proxy (Ease of Cooling Path)", "Low Cooling Access Zones"],
@@ -368,12 +423,12 @@ Use OpenStreetMap to look up a Boston street or address, then sample the generat
         return
 
     try:
-        matches = geocode_osm(f"{query}, Boston, MA")
+        matches = geocode_osm(f"{query}, {active_city_name}")
     except Exception as exc:
         st.error(f"OpenStreetMap lookup failed: {exc}")
         return
     if not matches:
-        st.warning("No OpenStreetMap match found. Try a more specific Boston address or nearby landmark.")
+        st.warning(f"No OpenStreetMap match found. Try a more specific {active_city_name} address or nearby landmark.")
         return
 
     match = matches[0]
@@ -393,7 +448,7 @@ Use OpenStreetMap to look up a Boston street or address, then sample the generat
 
     st.markdown("#### Address map")
     address_map = leafmap.Map(center=[lat, lon], zoom=16, basemap="OpenStreetMap", backend="folium")
-    add_city_boundary(address_map, "boston")
+    add_city_boundary(address_map, active_city_key)
     for tiff, label, cmap, description in TIFF_FILES:
         if label == address_layer:
             add_overlay(address_map, tiff, label, cmap, description)
@@ -460,7 +515,7 @@ Use this map to find underserved hot areas. A dark area on the resistance proxy 
     st.markdown("#### What the colors mean")
     st.markdown(
         """
-- **Blue boundary**: Boston municipal boundary used for clipping and visual reference.
+- **Blue boundary**: Active city boundary used for clipping and visual reference.
 - **Cheeger Bottleneck Priority overlay**: only highlighted cut-corridor cells are meaningful. Darker/purple cells are lower priority inside the bottleneck; brighter orange/yellow cells are higher priority.
 - **Priority intensity**: combines normalized heat intensity and poor cooling access. Brighter bottleneck cells are hotter and/or farther from effective cooling sinks.
 - **Resistance Proxy overlay**: brighter areas have easier modeled access to cooling sinks; darker areas are harder to cool through the current network and may need new connections to parks, tree canopy, waterfront cooling, or other green infrastructure.
@@ -501,10 +556,46 @@ Recommended actions include adding continuous street-tree canopy, planting strip
 
 def display_recommendations():
     recommendations = load_recommendations()
+    cost_sources = load_cost_sources()
+    planning_payload = load_planning_payload()
+    budget_plan = planning_payload.get("budget_plan", {}) if isinstance(planning_payload, dict) else {}
+    exhaustive_estimate = planning_payload.get("exhaustive_estimate", {}) if isinstance(planning_payload, dict) else {}
+    city_onboarding = planning_payload.get("city_onboarding", {}) if isinstance(planning_payload, dict) else {}
     st.subheader("Mitigation Recommendations")
     if not recommendations:
         st.info("Run the Model analysis again to generate ranked bottleneck recommendations.")
         return
+
+    if budget_plan:
+        st.subheader("Budget planning")
+        st.markdown(
+            f"""
+**Modeled budget:** `${budget_plan.get('budget_usd', 0):,.0f}`  
+**City multiplier:** `{budget_plan.get('city_cost_multiplier', 1.0):.2f}`  
+**Selected actions:** `{budget_plan.get('selected_action_count', 0)}`  
+**Estimated spend:** `${budget_plan.get('estimated_total_cost_usd', 0):,.0f}`  
+**Remaining budget:** `${budget_plan.get('remaining_budget_usd', 0):,.0f}`
+"""
+        )
+        if isinstance(city_onboarding, dict) and city_onboarding.get("city"):
+            city_name = city_onboarding["city"].get("name", "Unknown city")
+            boundary_available = city_onboarding.get("boundary_available")
+            st.caption(
+                f"Planning profile: {city_name} · Boundary available: {'yes' if boundary_available else 'no'}"
+            )
+        for item in budget_plan.get("selected_actions", []):
+            st.markdown(
+                f"- **{item.get('action_name', 'Action')}** on recommendation `{item.get('recommendation_rank', 'n/a')}` "
+                f"at `{item.get('recommendation_latitude', 0):.5f}, {item.get('recommendation_longitude', 0):.5f}` "
+                f"for `{item.get('quantity', 0):,.0f}` {item.get('unit', 'unit')} "
+                f"at approximately `${item.get('estimated_total_cost_usd', 0):,.0f}`"
+            )
+
+    if exhaustive_estimate:
+        st.info(
+            f"Exhaustive planning estimate across the current recommendation set: "
+            f"${exhaustive_estimate.get('estimated_total_cost_usd', 0):,.0f}"
+        )
 
     for rec in recommendations:
         ndvi = rec.get("ndvi")
@@ -524,8 +615,18 @@ Priority score: `{rec['priority']:.2f}` · Heat intensity: `{rec['heat_intensity
             st.markdown(f"[Open priority location in Google Maps]({rec['map_url']})")
         if rec.get("street_level_guidance"):
             st.markdown(f"**Street-level guidance:** {rec['street_level_guidance']}")
+        if rec.get("area_sq_m") is not None:
+            st.caption(f"Approximate bottleneck area: {rec['area_sq_m']:,.0f} m²")
         for action in rec.get("actions", []):
             st.markdown(f"- {action}")
+        for action in rec.get("action_items", []):
+            if isinstance(action, dict):
+                qty = action.get("target_quantity")
+                qty_text = "n/a" if qty is None else f"{qty:,.0f}"
+                st.markdown(
+                    f"  - `{action.get('action_id', 'action')}`: {action.get('label', 'Action')} "
+                    f"(target quantity: {qty_text})"
+                )
 
     path = Path("mitigation_recommendations.json")
     if path.exists():
@@ -536,30 +637,91 @@ Priority score: `{rec['priority']:.2f}` · Heat intensity: `{rec['heat_intensity
             mime="application/json",
         )
 
+    if cost_sources:
+        st.subheader("Verified Cost Sources")
+        for source in cost_sources:
+            estimated = source.get("estimatedCostUsd")
+            cost_text = "No exact unit price in the source" if estimated is None else f"Estimated anchor: ${estimated:,.0f}"
+            st.markdown(
+                f"""
+**{source.get('name', 'Unknown source')}**  
+Category: {source.get('category', 'n/a')}  
+{source.get('summary', '')}
+
+{cost_text}
+"""
+            )
+            if source.get("sourceNote"):
+                st.caption(source["sourceNote"])
+            if source.get("evidenceUrl"):
+                st.markdown(f"[Open source]({source['evidenceUrl']})")
+
 # --- Main Page Logic ---
 def main():
-    st.subheader("Interactive Urban Heat Overlays")
     city = infer_city_from_overlay(TIFF_FILES, key_prefix="results")
+    city_card = city_onboarding_card(city, st.session_state.get("boundary_path"))
+    city_name = city_card.get("city_name", "City")
+    preferred_overlay = city_preferred_overlay(city)
+
+    render_hero(
+        f"{city_name} urban heat overlays",
+        "This page brings the city-specific thermal story together: active boundary, spectral overlays, map cue, address lookup, and mitigation recommendations in one place.",
+        kicker="Results dashboard",
+    )
+    display_city_context()
+    intro_cols = st.columns([1.15, 0.85])
+    with intro_cols[0]:
+        if city_card.get("intro_blurb"):
+            st.markdown(f"> {city_card['intro_blurb']}")
+    focus_hint = city_card.get("focus_hint") or city_focus_hint(city)
+    with intro_cols[1]:
+        if focus_hint:
+            render_card("Map focus", focus_hint)
 
     labels = [label for _, label, _, _ in TIFF_FILES]
-    selected_overlay = st.selectbox(
-        "Select overlay to view:", labels, index=0, key="selected_results_overlay"
-    )
+    selected_index = next((idx for idx, label in enumerate(labels) if label == preferred_overlay), 0)
+    pane_cols = st.columns([0.72, 1.28], gap="large")
+    with pane_cols[0]:
+        st.markdown("#### Layer controls")
+        selected_overlay = st.selectbox(
+            "Select overlay to view:", labels, index=selected_index, key="selected_results_overlay"
+        )
+        selected_description = next(
+            (description for _, label, _, description in TIFF_FILES if label == selected_overlay),
+            "",
+        )
+        st.markdown(f"**Active layer:** {selected_overlay}")
+        if selected_description:
+            st.caption(selected_description)
+        if focus_hint:
+            render_card("Map focus", focus_hint)
+        render_card(
+            "City context",
+            f"{city_name} is driving the map center, zoom, preferred layer, and legend palette for this view.",
+        )
+        st.caption("The map uses the active city boundary and a lightweight legend so the right side stays visually calm.")
 
-    m = leafmap.Map(center=[42.35, -71.06], zoom=12, basemap="OpenStreetMap", backend="folium")
-    add_city_boundary(m, city)
-    for tiff, label, cmap, description in TIFF_FILES:
-        if label == selected_overlay:
-            add_overlay(m, tiff, label, cmap, description)
-            st.markdown(f"<b>{label}:</b> {description}", unsafe_allow_html=True)
-            break
-    m.add_legend(
-        title="Overlay Legend",
-        labels=["Low", "Medium", "High"],
-        colors=["#440154", "#21918c", "#fde725"],
-        position="bottomright"
-    )
-    streamlit_folium.folium_static(m, height=800, width=900)
+    with pane_cols[1]:
+        center_lat, center_lon = city_map_center(city)
+        m = leafmap.Map(center=[center_lat, center_lon], zoom=city_map_zoom(city), basemap="OpenStreetMap", backend="folium")
+        add_city_boundary(m, city)
+        for tiff, label, cmap, description in TIFF_FILES:
+            if label == selected_overlay:
+                add_overlay(m, tiff, label, cmap, description)
+                st.markdown(f"### {city_name}: {label}")
+                st.markdown(f"<b>{label}:</b> {description}", unsafe_allow_html=True)
+                break
+        m.add_legend(
+            title=f"{city_name} Overlay Legend",
+            labels=["Low", "Medium", "High"],
+            colors=list(city_legend_colors(city)),
+            position="bottomright"
+        )
+        st.markdown("<div class='premium-divider'></div>", unsafe_allow_html=True)
+        try:
+            m.to_streamlit(height=760)
+        except AttributeError:
+            streamlit_folium.folium_static(m, height=760)
     explain_cheeger_and_mitigation()
     address_heat_lookup()
     display_recommendations()
@@ -574,14 +736,24 @@ def display_figures():
         ("fig3.png", "Figure 3: Cheeger Thermal Bottleneck Priority", "The Fiedler/Cheeger sweep highlights the bottleneck region; brighter overlay intensity means higher priority from heat plus weak cooling access."),
         ("fig4.png", "Figure 4: Cooling Sink Resistance Proxy", "Shortest thermal impedance to cooling sinks is mapped as an effective-resistance-inspired access proxy.")
     ]
-    for fname, title, explanation in fig_info:
-        img_path = fname
-        if os.path.exists(img_path):
-            st.markdown(f"#### {title}")
-            st.image(img_path, width=900)
-            st.caption(explanation)
-        else:
-            st.warning(f"Could not load {title}: {img_path} not found.")
+    st.markdown("## Figures")
+    figure_cols = st.columns(2, gap="large")
+    for idx, (fname, title, explanation) in enumerate(fig_info):
+        col = figure_cols[idx % 2]
+        with col:
+            if os.path.exists(fname):
+                st.markdown(
+                    f"""
+                    <div class="premium-card">
+                      <h3>{title}</h3>
+                      <p>{explanation}</p>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+                st.image(fname, use_container_width=True)
+            else:
+                st.warning(f"Could not load {title}: {fname} not found.")
 
 if __name__ == "__main__" or True:
     main()

@@ -1,31 +1,57 @@
 import streamlit as st
 
-st.title("Theory — Probability, Combinatorics & Spectral Urbanism")
+from core.ui import configure_premium_page, render_card, render_hero
 
-st.markdown("""
-## Paradigm Shift: Spectral Urbanism for Heat Islands
+configure_premium_page("Theory — Probability, Combinatorics & Spectral Urbanism", page_icon="📐")
 
-**Traditional approaches** to urban heat islands focus on surface temperature mapping and simple spatial statistics. They often miss the complex connectivity and resilience of urban landscapes.
+render_hero(
+    "Why spectral urbanism works",
+    "This framework treats the city as a network. That lets us ask not only where it is hot, but where the cooling system is fragile, how heat can move, and which interventions create the biggest structural improvement.",
+    kicker="Mathematical Story",
+)
 
-**Spectral Urbanism** uses graph theory, probability, and combinatorics to model the city as a network:
+st.markdown("## Core ideas")
+core_cols = st.columns(3, gap="large")
+with core_cols[0]:
+    render_card(
+        "Probability",
+        "We test how the network behaves under random loss or stress, which tells us where resilience breaks first.",
+    )
+with core_cols[1]:
+    render_card(
+        "Combinatorics",
+        "We count and compare possible routes through the city so the analysis understands structure, not just averages.",
+    )
+with core_cols[2]:
+    render_card(
+        "Spectral theory",
+        "The spectral gap and Cheeger cut reveal whether the city behaves like one connected cooling system or many fragile pieces.",
+    )
 
-- **Probability & Percolation:** We simulate random failures (e.g., loss of green space) and measure how the city's connectivity changes. This reveals critical thresholds where the city becomes fragmented or vulnerable.
-- **Combinatorics:** By analyzing all possible paths and connections, we identify bottlenecks and optimal routes for cooling flows (air, water, people).
-- **Spectral Theory:** The spectral gap (λ₂) quantifies how well-connected the city is. A larger gap means more resilience to heat and fragmentation.
+st.markdown("<div class='premium-divider'></div>", unsafe_allow_html=True)
 
-### Unique Solution for Heat Islands
-- **Cheeger Bottleneck:** Finds the weakest links in the urban network, showing where interventions (parks, green corridors) will have the biggest impact.
-- **Resistance Proxy:** Measures how easily cooling can reach every part of the city, highlighting areas most at risk.
-- **Reliability:** Uses probability to estimate the chance that any location can connect to a cooling sink, even under random failures.
+shift_cols = st.columns([1.05, 0.95], gap="large")
+with shift_cols[0]:
+    st.markdown("## Paradigm shift")
+    st.markdown(
+        """
+        Traditional heat maps show temperature. Spectral urbanism shows *connectivity*.
 
-### Demonstration
-- The app models Boston as a grid graph, overlays LST and NDVI, and computes spectral metrics.
-- It simulates random failures and optimizations, showing how targeted interventions shift the city's resilience.
-- Results are visualized as bottleneck maps, resistance overlays, and reliability scores.
+        - **Cheeger bottleneck** identifies where the cooling network pinches.
+        - **Resistance proxy** estimates how easily cooling reaches a location.
+        - **Reliability** estimates whether those cooling connections survive stress.
+        """
+    )
+with shift_cols[1]:
+    render_card(
+        "Why it matters",
+        "If two neighborhoods are equally hot, the one with weaker cooling connectivity is the more urgent design problem. That is the difference between seeing heat and understanding heat as a system.",
+    )
 
----
+st.markdown("## In one sentence")
+render_card(
+    "The core idea",
+    "Spectral urbanism turns heat from a static surface map into a network problem we can reason about, test, and design around.",
+)
 
-**This is a paradigm shift:** Instead of just mapping heat, we use deep mathematical tools to design cities that are robust, equitable, and cool for everyone.
-""")
-
-st.success("Explore the Results page to see these theories in action!")
+st.success("Explore the Results page to see the theory rendered as maps, layers, and mitigation guidance.")

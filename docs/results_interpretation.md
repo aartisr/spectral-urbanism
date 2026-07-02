@@ -55,7 +55,7 @@ Use this layer for stable street-scale inspection while keeping the raster resis
 
 ## Street or Address Heat Check
 
-The Results page includes an OpenStreetMap lookup. Enter a Boston street, address, intersection, or landmark. The app geocodes the location and samples:
+The Results page includes an OpenStreetMap lookup. Enter a street, address, intersection, or landmark in the active city. The app geocodes the location and samples:
 
 - Cheeger bottleneck priority.
 - Cooling access / resistance proxy.

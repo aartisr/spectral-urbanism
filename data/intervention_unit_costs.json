@@ -1,0 +1,66 @@
+{
+  "currency": "USD",
+  "disclaimer": "These are source-anchored planning estimates, not procurement bids. Use them for scenario ranking and early budgeting only. Local procurement still needs confirmation before capital decisions.",
+  "interventions": [
+    {
+      "id": "street-tree-canopy",
+      "name": "Street-tree canopy infill",
+      "category": "vegetation",
+      "unit": "tree",
+      "unitCostUsd": 1800,
+      "sourceId": "nyserda-nyc-heat-island-2006",
+      "sourceUrl": "https://www.nyserda.ny.gov/programs/environment/emep/project/6681_25/06-06%20Complete%20report-web.pdf",
+      "notes": "Planning estimate for planting, establishment, and early maintenance."
+    },
+    {
+      "id": "planting-strip",
+      "name": "Planting strip and soil-volume improvement",
+      "category": "vegetation",
+      "unit": "linear_foot",
+      "unitCostUsd": 150,
+      "sourceId": "nyserda-nyc-heat-island-2006",
+      "sourceUrl": "https://www.nyserda.ny.gov/programs/environment/emep/project/6681_25/06-06%20Complete%20report-web.pdf",
+      "notes": "Planning estimate for curbside planting, soil volume, and edge-of-street greening."
+    },
+    {
+      "id": "cool-roof",
+      "name": "Cool roof retrofit",
+      "category": "surface",
+      "unit": "square_foot",
+      "unitCostUsd": 3.75,
+      "sourceId": "nyserda-nyc-heat-island-2006",
+      "sourceUrl": "https://www.nyserda.ny.gov/programs/environment/emep/project/6681_25/06-06%20Complete%20report-web.pdf",
+      "notes": "Incremental planning estimate for reflective roof treatment."
+    },
+    {
+      "id": "cool-pavement",
+      "name": "Cool pavement treatment",
+      "category": "surface",
+      "unit": "square_foot",
+      "unitCostUsd": 1.25,
+      "sourceId": "nyserda-nyc-heat-island-2006",
+      "sourceUrl": "https://www.nyserda.ny.gov/programs/environment/emep/project/6681_25/06-06%20Complete%20report-web.pdf",
+      "notes": "Planning estimate for reflective or high-albedo surface treatment."
+    },
+    {
+      "id": "shade-structure",
+      "name": "Shade structure installation",
+      "category": "shade",
+      "unit": "square_foot",
+      "unitCostUsd": 90,
+      "sourceId": "la-cool-communities-1997",
+      "sourceUrl": "https://en.wikipedia.org/wiki/Urban_heat_island",
+      "notes": "Order-of-magnitude planning estimate for bus-stop or plaza shade structures."
+    },
+    {
+      "id": "pocket-park",
+      "name": "Pocket park conversion",
+      "category": "open_space",
+      "unit": "square_foot",
+      "unitCostUsd": 55,
+      "sourceId": "la-cool-communities-1997",
+      "sourceUrl": "https://en.wikipedia.org/wiki/Urban_heat_island",
+      "notes": "Planning estimate for modest parcel conversion into cooling public space."
+    }
+  ]
+}

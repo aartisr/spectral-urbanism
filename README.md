@@ -11,6 +11,10 @@ An interactive, user-friendly demo for the **Spectral Urbanism** framework. This
 - Rendering publication-quality figures
 - Vector Cheeger bottleneck and low-cooling-access overlays for street-scale interpretation
 - OpenStreetMap address lookup for site-specific heat mitigation guidance
+- Budget-aware mitigation planning with a source-anchored intervention cost catalog
+- City-aware planning profiles so Boston, NYC, Chicago, LA, Houston, and custom cities can share the same flow
+- Custom city boundary upload for onboarding new places without editing the code
+- Shared onboarding summary cards so the Data and Results pages explain the active city the same way
 
 ---
 
@@ -40,6 +44,7 @@ The Results page contains three map signals:
 - **Cheeger Bottleneck Priority**: a vector corridor showing the cut where the cooling network is structurally weakest. Orange/yellow features are the highest-priority bottleneck cells; red is medium-high; purple is lower priority within the bottleneck. The rectangular/boxy appearance comes from raster grid cells converted to vector polygons.
 - **Resistance Proxy**: a continuous raster surface showing modeled access to cooling sinks. Brighter values mean cooling is easier to reach; darker values mean cooling access is weaker.
 - **Low Cooling Access Zones**: vector polygons extracted from the darkest resistance areas. These are stable, clickable planning zones for street-level review.
+- **Budget planning**: the app now turns ranked mitigation recommendations into a budget-aware action list and an exhaustive estimate, using the source-anchored intervention cost catalog in `data/intervention_unit_costs.json`.
 
 For mitigation, prioritize places where **Cheeger priority is high** and **cooling access is low**. These locations are candidates for continuous street-tree canopy, shade structures, planted corridors, cool pavement, pocket parks, and links to nearby parks, waterfront edges, or canopy-rich streets.
 
@@ -89,6 +94,7 @@ docker run -p 8501:8501 -p 8000:8000 spectral-urbanism-app
 - All virtual environments (venv, .venv) and binaries are git-ignored
 - No sensitive or large data files are tracked
 - To contribute, fork and submit a pull request
+- Living implementation log: [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md)
 
 ---
 

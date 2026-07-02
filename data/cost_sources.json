@@ -1,0 +1,22 @@
+{
+  "sources": [
+    {
+      "id": "nyserda-nyc-heat-island-2006",
+      "name": "Mitigating New York City's Heat Island With Urban Forestry, Living Roofs, and Light Surfaces",
+      "category": "priority ranking source",
+      "estimatedCostUsd": null,
+      "summary": "A New York State Energy Research and Development Authority report cited in the literature for relative cost effectiveness. The practical takeaway is that light surfaces, light roofs, and curbside planting are cheaper per temperature reduction than street trees.",
+      "evidenceUrl": "https://www.nyserda.ny.gov/programs/environment/emep/project/6681_25/06-06%20Complete%20report-web.pdf",
+      "sourceNote": "Use this source to rank interventions by cooling per dollar, not as a unit-price catalog."
+    },
+    {
+      "id": "la-cool-communities-1997",
+      "name": "Los Angeles Cool Communities program benchmark",
+      "category": "city-scale cost anchor",
+      "estimatedCostUsd": 1000000000,
+      "summary": "Urban heat literature cites a Los Angeles cool-communities package with a projected mitigation cost around US$1 billion for large-scale trees, roof retrofits, and road-surface changes.",
+      "evidenceUrl": "https://en.wikipedia.org/wiki/Urban_heat_island",
+      "sourceNote": "Use this only as a citywide anchor for order-of-magnitude planning."
+    }
+  ]
+}
